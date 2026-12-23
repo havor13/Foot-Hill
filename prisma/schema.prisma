@@ -60,6 +60,7 @@ model User {
   callsStarted   Call[]               @relation("CallStarter")
   callParts      CallParticipant[]
   reportsMade    Report[]             @relation("ReportsMade")
+  invitesUsed    Invite[]             @relation("InviteUsedBy")
 }
 
 model VerificationCode {
@@ -358,4 +359,17 @@ model Report {
   @@unique([reporterId, commentId])
   @@unique([reporterId, messageId])
   @@index([status, createdAt])
+}
+
+/// A single-use sign-up code made by an admin for one chosen tester.
+model Invite {
+  id        String    @id @default(cuid())
+  code      String    @unique
+  label     String?
+  createdAt DateTime  @default(now())
+  usedAt    DateTime?
+  usedById  String?
+  usedBy    User?     @relation("InviteUsedBy", fields: [usedById], references: [id], onDelete: SetNull)
+
+  @@index([usedAt])
 }

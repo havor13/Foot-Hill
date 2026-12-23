@@ -11,6 +11,7 @@ import { sendVerificationCode } from "@/lib/mail";
 import { STUDENT_EMAIL } from "@/lib/constants";
 import { deleteUserCompletely } from "@/lib/account";
 import { requireUser } from "@/lib/session";
+import { inviteOnly, normalizeCode, sharedGuestCodeOk } from "@/lib/invites";
 
 export type FormState = { error?: string; message?: string };
 
@@ -55,12 +56,19 @@ export async function signup(_prev: FormState, formData: FormData): Promise<Form
   if (formData.get("agree") !== "on") return { error: "Please agree to the terms of use and privacy policy to continue." };
 
   const isGuest = role === "GUEST";
-  if (isGuest) {
-    const expected = process.env.GUEST_INVITE_CODE?.trim();
-    const given = String(formData.get("inviteCode") ?? "").trim();
-    const a = crypto.createHash("sha256").update(given).digest();
-    const b = crypto.createHash("sha256").update(expected ?? "").digest();
-    if (!expected || !crypto.timingSafeEqual(a, b)) return { error: "That invite code is not right. Ask the person who invited you." };
+  const rawCode = String(formData.get("inviteCode") ?? "");
+  const code = normalizeCode(rawCode);
+  const sharedOk = isGuest && sharedGuestCodeOk(rawCode);
+  const needsCode = isGuest || inviteOnly();
+  if (needsCode && !sharedOk) {
+    const waiting = code ? await prisma.invite.findUnique({ where: { code }, select: { usedAt: true } }) : null;
+    if (!waiting || waiting.usedAt) {
+      return {
+        error: inviteOnly()
+          ? "Sign-up is invite-only right now. Enter the personal invite code you were sent. Each code works once."
+          : "That invite code is not right. Ask the person who invited you.",
+      };
+    }
   }
   if (role === "STUDENT" && !BYU_EMAIL.test(email)) {
     return { error: "Students sign up with a school email that ends in @byu.edu or @byupathway.edu." };
@@ -72,14 +80,36 @@ export async function signup(_prev: FormState, formData: FormData): Promise<Form
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) return { error: "An account with that email already exists. Try signing in." };
 
-  const user = await prisma.user.create({
-    data: { name, email, role: isGuest ? "STUDENT" : role, isGuest, major: isGuest ? major || "Guest tester" : major, gradYear, passwordHash: await bcrypt.hash(password, 12), termsAcceptedAt: new Date() },
-  });
+  // Claim a personal code first, so two people cannot use the same one at the same moment.
+  let inviteId: string | null = null;
+  if (code && !sharedOk) {
+    const invite = await prisma.invite.findUnique({ where: { code }, select: { id: true } });
+    if (invite) {
+      const claimed = await prisma.invite.updateMany({ where: { id: invite.id, usedAt: null }, data: { usedAt: new Date() } });
+      if (claimed.count === 1) inviteId = invite.id;
+    }
+    if (!inviteId && needsCode) return { error: "That invite code has already been used. Ask for a new one." };
+  }
+  const releaseInvite = async () => {
+    if (inviteId) await prisma.invite.update({ where: { id: inviteId }, data: { usedAt: null, usedById: null } });
+  };
+
+  let user;
+  try {
+    user = await prisma.user.create({
+      data: { name, email, role: isGuest ? "STUDENT" : role, isGuest, major: isGuest ? major || "Guest tester" : major, gradYear, passwordHash: await bcrypt.hash(password, 12), termsAcceptedAt: new Date() },
+    });
+  } catch (e) {
+    await releaseInvite();
+    throw e;
+  }
+  if (inviteId) await prisma.invite.update({ where: { id: inviteId }, data: { usedById: user.id } });
 
   try {
     await issueCode(user.id, email);
   } catch {
     await prisma.user.delete({ where: { id: user.id } });
+    await releaseInvite();
     return { error: "We could not send the verification email. Please try again in a minute." };
   }
 

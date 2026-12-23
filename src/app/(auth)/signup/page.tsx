@@ -54,16 +54,15 @@ export default function SignupPage() {
           className="input"
         />
       </label>
-      {role === "GUEST" && (
-        <label className="label" htmlFor="inviteCode">
-          Invite code
-          <input id="inviteCode" name="inviteCode" autoComplete="off" required className="input" />
-          <span className="text-xs font-normal text-muted">
-            For invited testers and school leaders. You will get your code from the person who invited you. A guest account
-            can be removed after the test.
-          </span>
-        </label>
-      )}
+      <label className="label" htmlFor="inviteCode">
+        {role === "GUEST" ? "Invite code" : "Invite code (if you were given one)"}
+        <input id="inviteCode" name="inviteCode" autoComplete="off" required={role === "GUEST"} className="input" />
+        <span className="text-xs font-normal text-muted">
+          {role === "GUEST"
+            ? "For invited testers and school leaders. You will get your code from the person who invited you. A guest account can be removed after the test."
+            : "During a test, sign-up needs the personal code you were sent. Each code works once."}
+        </span>
+      </label>
       <label className="label" htmlFor="major">
         Major
         <input id="major" name="major" className="input" placeholder="For example, Nursing" />
